@@ -132,15 +132,85 @@ def record(audio, pyaudio, device, model, language, chunk_seconds, output):
         raise RuntimeError("Whisper kam mit der Aufnahme nicht nach. Starte erneut mit --model tiny.")
 
 
+def format_offset(seconds):
+    seconds = int(seconds)
+    return f"{seconds // 3600:02d}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"
+
+
+def file_output_path(audio_path):
+    output = audio_path.with_name(f"{audio_path.stem}_transkript.txt")
+    if output.exists():
+        output = audio_path.with_name(f"{audio_path.stem}_transkript_{datetime.now():%Y%m%d_%H%M%S}.txt")
+    return output
+
+
+def decode_file(audio_path):
+    """Liest die erste Tonspur einer Audio- oder Videodatei als 16-kHz-Mono-Float.
+
+    Eigene Dekodierung statt faster_whisper.decode_audio, weil dieses PyAV mit einem
+    Parameter aufruft (metadata_errors), den neuere PyAV-Versionen nicht mehr kennen.
+    """
+    import av
+    import numpy as np
+
+    with av.open(str(audio_path)) as container:
+        if not container.streams.audio:
+            raise ValueError("Die Datei enthält keine Tonspur.")
+        resampler = av.AudioResampler(format="flt", layout="mono", rate=WHISPER_SAMPLE_RATE)
+        parts = []
+        for frame in container.decode(container.streams.audio[0]):
+            parts.extend(f.to_ndarray().ravel() for f in resampler.resample(frame))
+        parts.extend(f.to_ndarray().ravel() for f in resampler.resample(None))
+    return np.concatenate(parts) if parts else np.empty(0, dtype=np.float32)
+
+
+def transcribe_file(model, audio_path, language, output):
+    """Transkribiert eine Audio- oder Videodatei. Zeitstempel sind relativ zum Dateianfang."""
+    print(f"\nDatei: {audio_path}", flush=True)
+    started = time.monotonic()
+    samples = decode_file(audio_path)
+    if not samples.size:
+        raise ValueError("Die Tonspur ist leer.")
+    # Bei Dateien zählt Genauigkeit mehr als Tempo, daher beam_size=5 statt 1 wie im Live-Modus.
+    segments, info = model.transcribe(samples, language=language, beam_size=5, vad_filter=True)
+    detected = f", erkannte Sprache: {info.language}" if language is None else ""
+    print(f"Dauer: {format_offset(info.duration)}{detected}. Transkript: {output}", flush=True)
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with output.open("x", encoding="utf-8", buffering=1) as transcript:
+        try:
+            for segment in segments:
+                text = segment.text.strip()
+                if text:
+                    line = f"[{format_offset(segment.start)}] {text}"
+                    transcript.write(line + "\n")
+                    progress = min(segment.end / info.duration, 1) if info.duration else 0
+                    print(f"{progress:4.0%}  {line}", flush=True)
+        except KeyboardInterrupt:
+            print(f"\nAbgebrochen. Teiltranskript gespeichert: {output}", flush=True)
+            raise
+    elapsed = time.monotonic() - started
+    print(f"Transkript gespeichert: {output} (Rechenzeit {format_offset(elapsed)})", flush=True)
+
+
+def load_model(name, offline):
+    from faster_whisper import WhisperModel
+
+    print(f"Lade Whisper-Modell '{name}' auf der CPU …", flush=True)
+    return WhisperModel(name, device="cpu", compute_type="int8", local_files_only=offline)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Live-Transkription mit lokalem Whisper unter Windows.")
+    parser.add_argument("--file", type=Path, nargs="+", metavar="DATEI",
+                        help="Audio- oder Videodatei(en) transkribieren statt live aufzunehmen")
     parser.add_argument("--source", choices=("mic", "system"), default="mic",
                         help="Standardmikrofon (mic) oder Standard-Wiedergabegerät (system)")
     parser.add_argument("--device", type=int, metavar="ID",
                         help="WASAPI-Gerät aus --list-devices; hat Vorrang vor --source")
     parser.add_argument("--list-devices", action="store_true", help="WASAPI-Audiogeräte anzeigen")
-    parser.add_argument("--model", choices=("tiny", "base", "small"), default="base",
-                        help="Whisper-Modell (Standard: base)")
+    parser.add_argument("--model", choices=("tiny", "base", "small", "medium"),
+                        help="Whisper-Modell (Standard: base live, small bei --file)")
     parser.add_argument("--language", default="de", metavar="CODE",
                         help="Sprachcode wie de oder en, oder auto (Standard: de)")
     parser.add_argument("--chunk", type=int, default=10, metavar="SEKUNDEN",
@@ -150,6 +220,40 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.chunk <= 30:
         parser.error("--chunk muss zwischen 1 und 30 Sekunden liegen.")
+    language = None if args.language == "auto" else args.language
+
+    if args.file:
+        if args.device is not None or args.list_devices:
+            parser.error("--file lässt sich nicht mit --device oder --list-devices kombinieren.")
+        if args.output and len(args.file) > 1:
+            parser.error("--output geht nur mit einer einzelnen Datei.")
+        missing = [str(path) for path in args.file if not path.is_file()]
+        if missing:
+            parser.error("Datei nicht gefunden: " + ", ".join(missing))
+        if args.output and args.output.exists():
+            parser.error(f"Die Ausgabedatei existiert bereits: {args.output}")
+        try:
+            model = load_model(args.model or "small", args.offline)
+            failed = 0
+            for audio_path in args.file:
+                try:
+                    transcribe_file(model, audio_path, language, args.output or file_output_path(audio_path))
+                except KeyboardInterrupt:
+                    raise
+                except Exception as exc:
+                    failed += 1
+                    print(f"Fehler bei {audio_path}: {exc}", file=sys.stderr)
+            return 1 if failed else 0
+        except ImportError as exc:
+            print(f"Python-Abhängigkeit konnte nicht geladen werden: {exc}\nSiehe Einrichtung in README.md.",
+                  file=sys.stderr)
+            return 1
+        except KeyboardInterrupt:
+            return 130
+        except Exception as exc:
+            print(f"Fehler: {exc}", file=sys.stderr)
+            return 1
+
     if sys.platform != "win32":
         parser.error("Die Audioaufnahme benötigt Windows mit WASAPI.")
 
@@ -174,12 +278,8 @@ def main():
             if output.exists():
                 raise FileExistsError(f"Die Ausgabedatei existiert bereits: {output}")
 
-            from faster_whisper import WhisperModel
-
-            print(f"Lade Whisper-Modell '{args.model}' auf der CPU …", flush=True)
-            model = WhisperModel(args.model, device="cpu", compute_type="int8", local_files_only=args.offline)
+            model = load_model(args.model or "base", args.offline)
             print(f"Audiogerät: {device['name']}", flush=True)
-            language = None if args.language == "auto" else args.language
             record(audio, pyaudio, device, model, language, args.chunk, output)
             print(f"Transkript gespeichert: {output}")
     except ImportError as exc:

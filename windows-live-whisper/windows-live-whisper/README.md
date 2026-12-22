@@ -40,6 +40,17 @@ Im Systemtonmodus erfasst WASAPI-Loopback den Ton, den Windows auf dem gewählte
 
 `14` durch die Nummer des gewünschten Geräts ersetzen. Sobald `Aufnahme läuft` erscheint, sprechen oder den Systemton abspielen. Die ersten Zeilen kommen nach etwa zehn Sekunden Audio plus Rechenzeit. Mit **Strg+C** die Aufnahme beenden und warten, bis `Transkript gespeichert` erscheint. Das Skript verarbeitet dabei auch den letzten angefangenen Audioblock. Die Datei liegt standardmäßig im Unterordner `transcripts`.
 
+## Audiodateien transkribieren
+
+Statt live aufzunehmen, transkribiert `--file` eine oder mehrere Audio- oder Videodateien, etwa MP3, WAV, M4A, OGG, FLAC oder MP4. Das Transkript landet als `<Name>_transkript.txt` neben der Datei, die Zeitstempel zählen ab Dateianfang.
+
+```powershell
+.\.venv\Scripts\python.exe .\live_transcribe.py --file .\besprechung.m4a
+.\.venv\Scripts\python.exe .\live_transcribe.py --file .\teil1.mp3 .\teil2.mp3 --model medium
+```
+
+Ohne `--model` verwendet der Dateimodus `small`, weil keine Echtzeit nötig ist. `medium` ist genauer und braucht etwa doppelt so lange. Beim ersten Einsatz lädt Faster-Whisper das Modell herunter, `small` rund 500 MB, `medium` rund 1,5 GB. In der exe-Version die Dateien einfach auf `Datei.bat` ziehen.
+
 ## Modell und Optionen
 
 Beim ersten Start mit einem Modell lädt Faster-Whisper es von Hugging Face herunter. Der Download für das Standardmodell `base` ist rund 150 MB groß. Mit `--offline` lässt sich ein bereits heruntergeladenes Modell ohne Internetzugriff verwenden.
@@ -50,7 +61,7 @@ Beim ersten Start mit einem Modell lädt Faster-Whisper es von Hugging Face heru
 
 | Option | Wirkung |
 | --- | --- |
-| `--model tiny` | Kleineres Modell für langsamere Rechner. `--model small` braucht mehr Rechenzeit und kann genauer sein. |
+| `--model tiny` | Kleineres Modell für langsamere Rechner. `small` und `medium` brauchen mehr Rechenzeit und sind genauer. Standard ist `base` live und `small` bei `--file`. |
 | `--language en` | Englisch. Standard ist Deutsch (`de`). Mit `--language auto` erkennt Whisper die Sprache pro Audioblock. |
 | `--chunk 5` | Fünf Sekunden Audio pro Block. Erlaubt sind 1 bis 30 Sekunden. Kürzere Blöcke liefern früher Text und teilen Sätze häufiger. |
 | `--output .\meeting.txt` | Pfad zur Textdatei. Bestehende Dateien bleiben erhalten. |
@@ -68,7 +79,7 @@ Mit PyInstaller entsteht ein Ordner, der auf Windows-Rechnern ohne Python-Instal
 Copy-Item .\starter\*.bat .\dist\LiveWhisper\
 ```
 
-Den Ordner `dist\LiveWhisper` (rund 270 MB) komplett weitergeben. Per Doppelklick startet `Mikrofon.bat` die Aufnahme vom Standardmikrofon, `Systemton.bat` die Aufnahme des Systemtons. Weitere Optionen lassen sich anhängen, etwa `Systemton.bat --model small`. Die Transkripte landen im Unterordner `transcripts` neben der exe. Das Whisper-Modell ist nicht enthalten und wird beim ersten Start heruntergeladen.
+Den Ordner `dist\LiveWhisper` (rund 270 MB) komplett weitergeben. Per Doppelklick startet `Mikrofon.bat` die Aufnahme vom Standardmikrofon, `Systemton.bat` die Aufnahme des Systemtons. Audiodateien per Drag & Drop auf `Datei.bat` ziehen. Weitere Optionen lassen sich anhängen, etwa `Systemton.bat --model small`. Die Transkripte landen im Unterordner `transcripts` neben der exe. Das Whisper-Modell ist nicht enthalten und wird beim ersten Start heruntergeladen.
 
 ## Wenn kein Text erscheint
 
