@@ -40,6 +40,22 @@ Im Systemtonmodus erfasst WASAPI-Loopback den Ton, den Windows auf dem gewählte
 
 `14` durch die Nummer des gewünschten Geräts ersetzen. Sobald `Aufnahme läuft` erscheint, sprechen oder den Systemton abspielen. Die ersten Zeilen kommen nach etwa zehn Sekunden Audio plus Rechenzeit. Mit **Strg+C** die Aufnahme beenden und warten, bis `Transkript gespeichert` erscheint. Das Skript verarbeitet dabei auch den letzten angefangenen Audioblock. Die Datei liegt standardmäßig im Unterordner `transcripts`.
 
+## Gespräch aufnehmen
+
+`--source both` nimmt Mikrofon und Systemton gleichzeitig auf, etwa beide Seiten eines Teams-Gesprächs. Das Skript speichert den Ton als FLAC-Datei und transkribiert live mit.
+
+```powershell
+.\.venv\Scripts\python.exe .\live_transcribe.py --source both
+```
+
+- **Audiodatei** `gespraech_<Zeit>.flac` im Unterordner `transcripts`. Links liegt das Mikrofon, rechts der Systemton. Die Datei ist 16 kHz Stereo und braucht bei durchgehender Sprache rund 100 MB pro Stunde. Pausen kosten kaum Platz.
+- **Transkript** `gespraech_<Zeit>.txt` daneben. Jede Zeile trägt `Ich:` oder `Andere:`, je nachdem, welche Spur gerade deutlich lauter ist. Ist das unklar, bleibt die Zeile ohne Namen. Am zuverlässigsten funktioniert die Zuordnung mit Headset, weil das Mikrofon sonst die Lautsprecher mithört.
+- **Andere Geräte** mit `--mic-device` und `--system-device` wählen, die Nummern liefert `--list-devices`.
+- Kommt Whisper nicht hinterher, fehlen nur einzelne Blöcke im Transkript. Die Audiodatei bleibt vollständig und lässt sich danach mit `--file` komplett transkribieren, gern auch mit `--model small` oder `medium`.
+- Strg+C oder das Schließen des Fensters beendet die Aufnahme und schließt die Dateien sauber ab. Auch nach einem Absturz bleibt die Audiodatei bis auf die letzten Sekunden lesbar.
+
+Gesprächsteilnehmer vor der Aufnahme informieren. Je nach Land und Arbeitgeber ist ihre Zustimmung vorgeschrieben.
+
 ## Audiodateien transkribieren
 
 Statt live aufzunehmen, transkribiert `--file` eine oder mehrere Audio- oder Videodateien, etwa MP3, WAV, M4A, OGG, FLAC oder MP4. Das Transkript landet als `<Name>_transkript.txt` neben der Datei, die Zeitstempel zählen ab Dateianfang.
@@ -79,7 +95,7 @@ Mit PyInstaller entsteht ein Ordner, der auf Windows-Rechnern ohne Python-Instal
 Copy-Item .\starter\*.bat .\dist\LiveWhisper\
 ```
 
-Den Ordner `dist\LiveWhisper` (rund 270 MB) komplett weitergeben. Per Doppelklick startet `Mikrofon.bat` die Aufnahme vom Standardmikrofon, `Systemton.bat` die Aufnahme des Systemtons. Audiodateien per Drag & Drop auf `Datei.bat` ziehen. Weitere Optionen lassen sich anhängen, etwa `Systemton.bat --model small`. Die Transkripte landen im Unterordner `transcripts` neben der exe. Das Whisper-Modell ist nicht enthalten und wird beim ersten Start heruntergeladen.
+Den Ordner `dist\LiveWhisper` (rund 270 MB) komplett weitergeben. Per Doppelklick startet `Mikrofon.bat` die Aufnahme vom Standardmikrofon, `Systemton.bat` die Aufnahme des Systemtons. `Gespräch.bat` nimmt beides zusammen auf, als Audiodatei plus Transkript. Audiodateien per Drag & Drop auf `Datei.bat` ziehen. Weitere Optionen lassen sich anhängen, etwa `Systemton.bat --model small`. Die Transkripte landen im Unterordner `transcripts` neben der exe. Das Whisper-Modell ist nicht enthalten und wird beim ersten Start heruntergeladen.
 
 ## Wenn kein Text erscheint
 

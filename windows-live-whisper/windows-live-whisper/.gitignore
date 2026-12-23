@@ -2,3 +2,4 @@
 /transcripts/
 /build/
 /dist/
+__pycache__/
