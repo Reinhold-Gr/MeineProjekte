@@ -1,0 +1,152 @@
+import spacy
+import json
+import re
+import shutil
+import os
+import datetime
+from docx import Document
+
+# ------------------------------------------------------------
+# Lade spaCy + deutsches Modell
+# ------------------------------------------------------------
+nlp = spacy.load("de_core_news_lg")
+
+# ------------------------------------------------------------
+# Logging
+# ------------------------------------------------------------
+def log(msg):
+    """Schreibt eine Logzeile mit Zeitstempel in die Logdatei."""
+    timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    line = f"[{timestamp}] {msg}\n"
+    with open(LOGFILE, "a", encoding="utf-8") as f:
+        f.write(line)
+
+# ------------------------------------------------------------
+# Datei als input.docx setzen
+# ------------------------------------------------------------
+def set_input_file(source_path):
+    """Kopiert eine beliebige Datei als input.docx ins Projektverzeichnis."""
+    if not os.path.exists(source_path):
+        raise FileNotFoundError(f"Die Datei '{source_path}' wurde nicht gefunden.")
+
+    target = "input.docx"
+    shutil.copy2(source_path, target)
+    log(f"Eingabedatei gesetzt: {source_path} → {target}")
+
+# ------------------------------------------------------------
+# Nur echte Personennamen erkennen (Variante A)
+# ------------------------------------------------------------
+def is_real_person(entity_text):
+    text = entity_text.strip()
+
+    blacklist = {
+        "Die Mutter", "Der Vater", "Der Sohn", "Die Tochter",
+        "Die Familie", "Der Haushalt", "Im Gespräch", "Im Rahmen",
+        "Zu Beginn", "Nach Angaben", "Diese Aspekte", "Dieser Aspekt",
+        "Methodisches Vorgehen", "Gewaltfreie Erziehung"
+    }
+    if text in blacklist:
+        return False
+
+    patterns = [
+        r"^(Herr|Frau)\s+[A-ZÄÖÜ][a-zäöüß]+\.?$",
+        r"^(Herrn)\s+[A-ZÄÖÜ][a-zäöüß]+\.?$",
+        r"^[A-ZÄÖÜ][a-zäöüß]+$",
+        r"^[A-ZÄÖÜ][a-zäöüß]+\s+[A-ZÄÖÜ][a-zäöüß]+$",
+    ]
+
+    return any(re.match(p, text) for p in patterns)
+
+# ------------------------------------------------------------
+# DOCX → Text extrahieren
+# ------------------------------------------------------------
+def extract_text_from_docx(path):
+    doc = Document(path)
+    full_text = []
+    for para in doc.paragraphs:
+        full_text.append(para.text)
+    return "\n".join(full_text)
+
+# ------------------------------------------------------------
+# Namen im Text finden
+# ------------------------------------------------------------
+def find_real_person_names(text):
+    doc = nlp(text)
+    persons = set()
+
+    for ent in doc.ents:
+        if ent.label_ == "PERSON" and is_real_person(ent.text):
+            persons.add(ent.text)
+
+    return persons
+
+# ------------------------------------------------------------
+# Mapping erzeugen
+# ------------------------------------------------------------
+def create_mapping(names):
+    mapping = {}
+    counter = 1
+    for name in sorted(names):
+        mapping[name] = f"#{counter}#"
+        counter += 1
+    return mapping
+
+# ------------------------------------------------------------
+# Text ersetzen
+# ------------------------------------------------------------
+def replace_names_in_text(text, mapping):
+    for name, replacement in mapping.items():
+        text = re.sub(rf"\b{name}\b", replacement, text)
+    return text
+
+# ------------------------------------------------------------
+# DOCX anonymisieren
+# ------------------------------------------------------------
+def anonymize_docx(input_path, output_path, mapping):
+    doc = Document(input_path)
+
+    for para in doc.paragraphs:
+        for name, replacement in mapping.items():
+            if name in para.text:
+                for run in para.runs:
+                    run.text = run.text.replace(name, replacement)
+
+    doc.save(output_path)
+
+# ------------------------------------------------------------
+# Hauptprogramm
+# ------------------------------------------------------------
+if __name__ == "__main__":
+    timestamp = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    LOGFILE = f"anonymizer_{timestamp}.log"
+    log("Starte Anonymisierung")
+
+    print("Gib den Dateinamen ein, der anonymisiert werden soll (z.B. Kontaktdoku.docx):")
+    user_file = input("Datei: ").strip()
+
+    set_input_file(user_file)
+
+    input_file = "input.docx"
+    output_file = "anonymized.docx"
+    mapping_file = "Mapping.json"
+
+    log("Extrahiere Text aus input.docx")
+    text = extract_text_from_docx(input_file)
+
+    log("Erkenne echte Personennamen...")
+    names = find_real_person_names(text)
+    log(f"Gefundene Namen: {list(names)}")
+
+    log("Erstelle Mapping...")
+    mapping = create_mapping(names)
+    log(f"Mapping: {mapping}")
+
+    log("Speichere Mapping.json")
+    with open(mapping_file, "w", encoding="utf-8") as f:
+        json.dump(mapping, f, ensure_ascii=False, indent=2)
+
+    log("Anonymisiere DOCX...")
+    anonymize_docx(input_file, output_file, mapping)
+
+    log("Fertig! Ausgabe: anonymized.docx")
+    print("Fertig! anonymized.docx wurde erstellt.")
