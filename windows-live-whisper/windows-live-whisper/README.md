@@ -81,6 +81,7 @@ Beim ersten Start mit einem Modell lädt Faster-Whisper es von Hugging Face heru
 | `--language en` | Englisch. Standard ist Deutsch (`de`). Mit `--language auto` erkennt Whisper die Sprache pro Audioblock. |
 | `--chunk 5` | Fünf Sekunden Audio pro Block. Erlaubt sind 1 bis 30 Sekunden. Kürzere Blöcke liefern früher Text und teilen Sätze häufiger. |
 | `--output .\meeting.txt` | Pfad zur Textdatei. Bestehende Dateien bleiben erhalten. |
+| `--save-audio` | Aufnahme zusätzlich als FLAC (16 kHz mono) neben dem Transkript speichern. Kommt Whisper nicht nach, läuft die Aufnahme weiter und das Transkript lässt sich später mit `--file` nachholen. Bei `--source both` immer aktiv. |
 | `--help` | Alle Optionen anzeigen. |
 
 ## Als exe ohne Python
@@ -95,7 +96,7 @@ Mit PyInstaller entsteht ein Ordner, der auf Windows-Rechnern ohne Python-Instal
 Copy-Item .\starter\*.bat .\dist\LiveWhisper\
 ```
 
-Den Ordner `dist\LiveWhisper` (rund 270 MB) komplett weitergeben. Per Doppelklick startet `Mikrofon.bat` die Aufnahme vom Standardmikrofon, `Systemton.bat` die Aufnahme des Systemtons. `Gespräch.bat` nimmt beides zusammen auf, als Audiodatei plus Transkript. Audiodateien per Drag & Drop auf `Datei.bat` ziehen. Weitere Optionen lassen sich anhängen, etwa `Systemton.bat --model small`. Die Transkripte landen im Unterordner `transcripts` neben der exe. Das Whisper-Modell ist nicht enthalten und wird beim ersten Start heruntergeladen.
+Den Ordner `dist\LiveWhisper` (rund 270 MB) komplett weitergeben. Per Doppelklick startet `Mikrofon.bat` die Aufnahme vom Standardmikrofon (mit `--save-audio`, also Transkript plus FLAC), `Systemton.bat` die Aufnahme des Systemtons. `Gespräch.bat` nimmt beides zusammen auf, als Audiodatei plus Transkript. Audiodateien per Drag & Drop auf `Datei.bat` ziehen. Weitere Optionen lassen sich anhängen, etwa `Systemton.bat --model small`. Die Transkripte landen im Unterordner `transcripts` neben der exe. Das Whisper-Modell ist nicht enthalten und wird beim ersten Start heruntergeladen.
 
 ## Wenn kein Text erscheint
 

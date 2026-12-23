@@ -68,7 +68,7 @@ def transcribe_chunks(chunks, model, language, sample_rate, channels, transcript
                 print(line, flush=True)
 
 
-def record(audio, pyaudio, device, model, language, chunk_seconds, output):
+def record(audio, pyaudio, device, model, language, chunk_seconds, output, audio_output=None):
     sample_rate = int(device["defaultSampleRate"])
     channels = device["maxInputChannels"]
     chunk_bytes = sample_rate * channels * FLOAT_BYTES * chunk_seconds
@@ -76,60 +76,108 @@ def record(audio, pyaudio, device, model, language, chunk_seconds, output):
     buffer = bytearray()
     started = None
     backlog_full = False
+    skipped_chunks = 0
     input_overflow = False
+    # Mit --save-audio: Rohdaten zusätzlich an einen SourceBuffer, der im Hauptthread nach 16 kHz mono
+    # umwandelt und schreibt. So hängt die Audiodatei nicht davon ab, ob Whisper hinterherkommt.
+    source = SourceBuffer(device) if audio_output else None
 
     def capture(data, frame_count, _time_info, status_flags):
-        nonlocal started, backlog_full, input_overflow
+        nonlocal started, backlog_full, skipped_chunks, input_overflow
         input_overflow |= bool(status_flags & pyaudio.paInputOverflow)
         if not data:
             return None, pyaudio.paContinue
+        if source:
+            source.raw.put(data)
         if not buffer:
             started = datetime.now() - timedelta(seconds=frame_count / sample_rate)
         buffer.extend(data)
         if len(buffer) >= chunk_bytes:
             if chunks.qsize() >= MAX_QUEUED_CHUNKS:
-                backlog_full = True
-                return None, pyaudio.paComplete
-            chunks.put((started, bytes(buffer)))
+                if not source:
+                    backlog_full = True
+                    return None, pyaudio.paComplete
+                skipped_chunks += 1  # Audio wird trotzdem gespeichert, nur das Transkript bekommt eine Lücke
+            else:
+                chunks.put((started, bytes(buffer)))
             buffer.clear()
         return None, pyaudio.paContinue
 
+    saved_samples = 0
+    start_clock = None
+
+    def save_pending(final=False):
+        """Nach der Uhr schreiben wie im Gesprächsmodus. Loopback-Pausen werden so zu Stille statt zu fehlen."""
+        nonlocal saved_samples
+        source.pull(final=final)
+        if final:
+            count = len(source.pending)
+        else:
+            count = int((time.monotonic() - start_clock - MIX_LATENCY) * WHISPER_SAMPLE_RATE) - saved_samples
+        if count > 0:
+            writer.write(source.take(count))
+            saved_samples += count
+
     output.parent.mkdir(parents=True, exist_ok=True)
-    with output.open("x", encoding="utf-8", buffering=1) as transcript:
-        with ThreadPoolExecutor(max_workers=1) as executor:
-            worker = executor.submit(
-                transcribe_chunks, chunks, model, language, sample_rate, channels, transcript
-            )
-            try:
-                with audio.open(
-                    format=pyaudio.paFloat32,
-                    channels=channels,
-                    rate=sample_rate,
-                    input=True,
-                    input_device_index=device["index"],
-                    frames_per_buffer=sample_rate // 10,
-                    stream_callback=capture,
-                ) as stream:
-                    print(f"Aufnahme läuft. Transkript: {output}\nBeenden mit Strg+C.", flush=True)
-                    while stream.is_active() and not worker.done():
-                        time.sleep(0.2)
-                    if not worker.done() and not backlog_full:
-                        raise RuntimeError("Der Audiostream wurde unerwartet beendet.")
-            except KeyboardInterrupt:
-                print("\nAufnahme beendet. Verarbeite restliches Audio …", flush=True)
-            finally:
-                # Der Audiostream ist geschlossen. Erst jetzt den letzten Teil abgeben.
-                if buffer:
-                    chunks.put((started, bytes(buffer)))
-                chunks.put(None)
-            if backlog_full:
-                print("Verarbeite bereits aufgenommenes Audio …", flush=True)
-            worker.result()
+    writer = FlacWriter(audio_output, "mono") if audio_output else None
+    try:
+        with output.open("x", encoding="utf-8", buffering=1) as transcript:
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                worker = executor.submit(
+                    transcribe_chunks, chunks, model, language, sample_rate, channels, transcript
+                )
+                try:
+                    with audio.open(
+                        format=pyaudio.paFloat32,
+                        channels=channels,
+                        rate=sample_rate,
+                        input=True,
+                        input_device_index=device["index"],
+                        frames_per_buffer=sample_rate // 10,
+                        stream_callback=capture,
+                    ) as stream:
+                        start_clock = time.monotonic()
+                        saving = f"\nAudio: {audio_output}" if audio_output else ""
+                        print(f"Aufnahme läuft.{saving}\nTranskript: {output}\nBeenden mit Strg+C.", flush=True)
+                        last_skipped = 0
+                        while stream.is_active() and not worker.done():
+                            time.sleep(0.2)
+                            if writer:
+                                save_pending()
+                            if skipped_chunks > last_skipped:
+                                last_skipped = skipped_chunks
+                                print("Whisper kommt nicht nach, ein Block fehlt im Transkript "
+                                      "(die Audiodatei ist vollständig).", file=sys.stderr, flush=True)
+                        if worker.done():
+                            worker.result()  # Fehler im Transkriptionsthread hier melden
+                        if not backlog_full:
+                            raise RuntimeError("Der Audiostream wurde unerwartet beendet.")
+                except KeyboardInterrupt:
+                    print("\nAufnahme beendet. Verarbeite restliches Audio …", flush=True)
+                finally:
+                    # Der Audiostream ist geschlossen. Erst jetzt den letzten Teil abgeben.
+                    if writer:
+                        if start_clock is not None:
+                            save_pending(final=True)
+                        writer.close()  # sofort, nicht erst nach der Transkription des Rests
+                    if buffer:
+                        chunks.put((started, bytes(buffer)))
+                    chunks.put(None)
+                if backlog_full:
+                    print("Verarbeite bereits aufgenommenes Audio …", flush=True)
+                worker.result()
+    finally:
+        if writer:
+            writer.close()
 
     if input_overflow:
         print("Audiotreiber meldet einen Überlauf. Das Transkript kann Lücken enthalten.", file=sys.stderr)
+    if skipped_chunks:
+        print(f"{skipped_chunks} Block/Blöcke fehlen im Transkript. Vollständig nachholen mit:\n"
+              f"  --file \"{audio_output}\"", file=sys.stderr)
     if backlog_full:
-        raise RuntimeError("Whisper kam mit der Aufnahme nicht nach. Starte erneut mit --model tiny.")
+        raise RuntimeError("Whisper kam mit der Aufnahme nicht nach. Starte erneut mit --model tiny "
+                           "oder mit --save-audio, dann läuft die Aufnahme weiter.")
 
 
 # --- Gespräch: Mikrofon und Systemton gleichzeitig -------------------------------------------
@@ -204,33 +252,36 @@ class SourceBuffer:
         return out
 
 
-class StereoFlacWriter:
-    """Schreibt Mikrofon (links) und Systemton (rechts) als 16-kHz-FLAC."""
+class FlacWriter:
+    """Schreibt 16-kHz-FLAC, mono oder stereo (Gespräch: Mikrofon links, Systemton rechts)."""
 
-    def __init__(self, path):
+    def __init__(self, path, layout="stereo"):
         import av
         from fractions import Fraction
 
+        self.layout = layout
         self.time_base = Fraction(1, WHISPER_SAMPLE_RATE)
         # Ungepuffert und mit kleinem PyAV-Puffer, damit die Daten laufend auf der Platte landen.
         # Sonst gingen bei einem harten Abbruch bis zu 32 KB (bei leisem Audio Minuten) verloren.
         self.file = open(path, "xb", buffering=0)
         self.container = av.open(self.file, "w", format="flac", buffer_size=4096)
-        self.stream = self.container.add_stream("flac", rate=WHISPER_SAMPLE_RATE, layout="stereo")
+        self.stream = self.container.add_stream("flac", rate=WHISPER_SAMPLE_RATE, layout=layout)
         self.samples_written = 0
 
-    def write(self, left, right):
+    def write(self, *channels):
+        """Je Kanal ein gleich langes Float-Array: eines für mono, zwei für stereo."""
         import av
         import numpy as np
 
-        if not len(left):
+        count = len(channels[0])
+        if not count:
             return
-        pcm = (np.stack([left, right], axis=1).clip(-1, 1) * 32767).astype(np.int16)
-        frame = av.AudioFrame.from_ndarray(pcm.reshape(1, -1), format="s16", layout="stereo")
+        pcm = (np.stack(channels, axis=1).clip(-1, 1) * 32767).astype(np.int16)
+        frame = av.AudioFrame.from_ndarray(pcm.reshape(1, -1), format="s16", layout=self.layout)
         frame.sample_rate = WHISPER_SAMPLE_RATE
         frame.time_base = self.time_base
         frame.pts = self.samples_written
-        self.samples_written += len(left)
+        self.samples_written += count
         for packet in self.stream.encode(frame):
             self.container.mux(packet)
 
@@ -324,7 +375,7 @@ def record_conversation(audio, pyaudio, mic_device, system_device, model, langua
 
     output.parent.mkdir(parents=True, exist_ok=True)
     audio_output.parent.mkdir(parents=True, exist_ok=True)
-    writer = StereoFlacWriter(audio_output)
+    writer = FlacWriter(audio_output, "stereo")
     try:
         with output.open("x", encoding="utf-8", buffering=1) as transcript, \
                 ThreadPoolExecutor(max_workers=1) as executor:
@@ -499,6 +550,9 @@ def main():
                         help="Dauer pro Audioblock, 1 bis 30 Sekunden (Standard: 10)")
     parser.add_argument("--output", type=Path, metavar="DATEI", help="Pfad zu einer neuen Textdatei")
     parser.add_argument("--offline", action="store_true", help="Nur ein bereits geladenes Modell verwenden")
+    parser.add_argument("--save-audio", action="store_true",
+                        help="Aufnahme zusätzlich als FLAC neben dem Transkript speichern "
+                             "(bei --source both immer aktiv)")
     args = parser.parse_args()
     if not 1 <= args.chunk <= 30:
         parser.error("--chunk muss zwischen 1 und 30 Sekunden liegen.")
@@ -507,6 +561,8 @@ def main():
     if args.file:
         if args.device is not None or args.list_devices:
             parser.error("--file lässt sich nicht mit --device oder --list-devices kombinieren.")
+        if args.save_audio:
+            parser.error("--save-audio gilt nur für Live-Aufnahmen, nicht für --file.")
         if args.output and len(args.file) > 1:
             parser.error("--output geht nur mit einer einzelnen Datei.")
         missing = [str(path) for path in args.file if not path.is_file()]
@@ -563,8 +619,9 @@ def main():
             output = args.output or base_dir / "transcripts" / (
                 f"{prefix}_{datetime.now():%Y%m%d_%H%M%S_%f}.txt"
             )
-            audio_output = output.with_suffix(".flac")
-            for path in (output, audio_output) if conversation else (output,):
+            save_audio = conversation or args.save_audio
+            audio_output = output.with_suffix(".flac") if save_audio else None
+            for path in (output, audio_output) if save_audio else (output,):
                 if path.exists():
                     raise FileExistsError(f"Die Ausgabedatei existiert bereits: {path}")
 
@@ -576,12 +633,13 @@ def main():
                 print(f"Systemton (rechts, Andere): {system_device['name']}", flush=True)
                 record_conversation(audio, pyaudio, mic_device, system_device, model, language,
                                     args.chunk, output, audio_output)
-                print(f"Audio gespeichert: {audio_output}")
             else:
                 device = select_device(audio, wasapi, args.source, args.device)
                 model = load_model(args.model or "base", args.offline)
                 print(f"Audiogerät: {device['name']}", flush=True)
-                record(audio, pyaudio, device, model, language, args.chunk, output)
+                record(audio, pyaudio, device, model, language, args.chunk, output, audio_output)
+            if audio_output:
+                print(f"Audio gespeichert: {audio_output}")
             print(f"Transkript gespeichert: {output}")
     except ImportError as exc:
         print(f"Python-Abhängigkeit konnte nicht geladen werden: {exc}\nSiehe Einrichtung in README.md.",
