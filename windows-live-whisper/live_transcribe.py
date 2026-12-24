@@ -329,8 +329,15 @@ def transcribe_conversation(chunks, model, language, transcript):
 
 def record_conversation(audio, pyaudio, mic_device, system_device, model, language, chunk_seconds,
                         output, audio_output):
+    """Mikrofon und Systemton als Stereo-FLAC aufnehmen und live transkribieren.
+
+    Mit model=None (--record-only) entsteht nur die Audiodatei, ohne Textdatei und Whisper.
+    """
+    from contextlib import ExitStack
+
     import numpy as np
 
+    transcribe = model is not None
     sources = (SourceBuffer(mic_device), SourceBuffer(system_device))
     chunk_samples = WHISPER_SAMPLE_RATE * chunk_seconds
     chunks = SimpleQueue()
@@ -348,12 +355,14 @@ def record_conversation(audio, pyaudio, mic_device, system_device, model, langua
             return
         mic, system = (source.take(count) for source in sources)
         writer.write(mic, system)
+        mixed_samples += count
+        if not transcribe:
+            return
         if not pending_samples:
-            chunk_started = start_time + timedelta(seconds=mixed_samples / WHISPER_SAMPLE_RATE)
+            chunk_started = start_time + timedelta(seconds=(mixed_samples - count) / WHISPER_SAMPLE_RATE)
         pending_mic.append(mic)
         pending_system.append(system)
         pending_samples += count
-        mixed_samples += count
         if pending_samples >= chunk_samples:
             flush_chunk()
 
@@ -373,13 +382,16 @@ def record_conversation(audio, pyaudio, mic_device, system_device, model, langua
             return
         chunks.put(item)
 
-    output.parent.mkdir(parents=True, exist_ok=True)
     audio_output.parent.mkdir(parents=True, exist_ok=True)
     writer = FlacWriter(audio_output, "stereo")
     try:
-        with output.open("x", encoding="utf-8", buffering=1) as transcript, \
-                ThreadPoolExecutor(max_workers=1) as executor:
-            worker = executor.submit(transcribe_conversation, chunks, model, language, transcript)
+        with ExitStack() as stack:
+            worker = None
+            if transcribe:
+                output.parent.mkdir(parents=True, exist_ok=True)
+                transcript = stack.enter_context(output.open("x", encoding="utf-8", buffering=1))
+                executor = stack.enter_context(ThreadPoolExecutor(max_workers=1))
+                worker = executor.submit(transcribe_conversation, chunks, model, language, transcript)
             streams = []
             try:
                 for source in sources:
@@ -394,11 +406,11 @@ def record_conversation(audio, pyaudio, mic_device, system_device, model, langua
                     ))
                 start_clock = time.monotonic()
                 start_time = datetime.now()
-                print(f"Aufnahme läuft.\nAudio: {audio_output}\nTranskript: {output}\nBeenden mit Strg+C.",
-                      flush=True)
+                text_info = f"\nTranskript: {output}" if transcribe else " (nur Audio, ohne Transkript)"
+                print(f"Aufnahme läuft.\nAudio: {audio_output}{text_info}\nBeenden mit Strg+C.", flush=True)
                 while True:
                     time.sleep(0.2)
-                    if worker.done():
+                    if worker and worker.done():
                         worker.result()  # Fehler im Transkriptionsthread hier melden
                     if not all(stream.is_active() for stream in streams):
                         raise RuntimeError("Ein Audiostream wurde unerwartet beendet.")
@@ -407,7 +419,8 @@ def record_conversation(audio, pyaudio, mic_device, system_device, model, langua
                     target = int((time.monotonic() - start_clock - MIX_LATENCY) * WHISPER_SAMPLE_RATE)
                     mix(target - mixed_samples, writer)
             except KeyboardInterrupt:
-                print("\nAufnahme beendet. Verarbeite restliches Audio …", flush=True)
+                rest = "Verarbeite restliches Audio …" if transcribe else "Schließe Audiodatei ab …"
+                print(f"\nAufnahme beendet. {rest}", flush=True)
             finally:
                 for stream in streams:
                     stream.close()
@@ -415,12 +428,14 @@ def record_conversation(audio, pyaudio, mic_device, system_device, model, langua
                     for source in sources:
                         source.pull(final=True)
                     mix(max(len(source.pending) for source in sources), writer)
-                    flush_chunk()
+                    if transcribe:
+                        flush_chunk()
                 # Audiodatei sofort abschließen, nicht erst nach der Transkription des Rests.
                 # Beim Schließen des Fensters bleiben nur wenige Sekunden.
                 writer.close()
                 chunks.put(None)
-            worker.result()
+            if worker:
+                worker.result()
     finally:
         writer.close()
 
@@ -532,7 +547,7 @@ def main():
     parser = argparse.ArgumentParser(description="Live-Transkription mit lokalem Whisper unter Windows.")
     parser.add_argument("--file", type=Path, nargs="+", metavar="DATEI",
                         help="Audio- oder Videodatei(en) transkribieren statt live aufzunehmen")
-    parser.add_argument("--source", choices=("mic", "system", "both"), default="mic",
+    parser.add_argument("--source", choices=("mic", "system", "both"),
                         help="Standardmikrofon (mic), Standard-Wiedergabegerät (system) oder beides als "
                              "Gespräch mit FLAC-Aufnahme (both)")
     parser.add_argument("--device", type=int, metavar="ID",
@@ -553,16 +568,23 @@ def main():
     parser.add_argument("--save-audio", action="store_true",
                         help="Aufnahme zusätzlich als FLAC neben dem Transkript speichern "
                              "(bei --source both immer aktiv)")
+    parser.add_argument("--record-only", action="store_true",
+                        help="Mikrofon und Systemton nur als FLAC aufnehmen, ohne Whisper und ohne "
+                             "Transkript (später mit --file transkribieren)")
     args = parser.parse_args()
     if not 1 <= args.chunk <= 30:
         parser.error("--chunk muss zwischen 1 und 30 Sekunden liegen.")
     language = None if args.language == "auto" else args.language
+    if args.source is None:
+        args.source = "both" if args.record_only else "mic"
+    if args.record_only and args.source != "both":
+        parser.error("--record-only nimmt immer Mikrofon und Systemton auf (--source both).")
 
     if args.file:
         if args.device is not None or args.list_devices:
             parser.error("--file lässt sich nicht mit --device oder --list-devices kombinieren.")
-        if args.save_audio:
-            parser.error("--save-audio gilt nur für Live-Aufnahmen, nicht für --file.")
+        if args.save_audio or args.record_only:
+            parser.error("--save-audio und --record-only gelten nur für Live-Aufnahmen, nicht für --file.")
         if args.output and len(args.file) > 1:
             parser.error("--output geht nur mit einer einzelnen Datei.")
         missing = [str(path) for path in args.file if not path.is_file()]
@@ -615,20 +637,21 @@ def main():
             # In einer PyInstaller-exe zeigt __file__ in einen temporären Ordner, daher neben die exe schreiben.
             base_dir = (Path(sys.executable).parent if getattr(sys, "frozen", False)
                         else Path(__file__).resolve().parent)
-            prefix = "gespraech" if conversation else "transcript"
+            prefix = "aufnahme" if args.record_only else "gespraech" if conversation else "transcript"
             output = args.output or base_dir / "transcripts" / (
                 f"{prefix}_{datetime.now():%Y%m%d_%H%M%S_%f}.txt"
             )
             save_audio = conversation or args.save_audio
             audio_output = output.with_suffix(".flac") if save_audio else None
-            for path in (output, audio_output) if save_audio else (output,):
+            to_check = [audio_output] if args.record_only else [output, audio_output] if save_audio else [output]
+            for path in to_check:
                 if path.exists():
                     raise FileExistsError(f"Die Ausgabedatei existiert bereits: {path}")
 
             if conversation:
                 mic_device = select_device(audio, wasapi, "mic", args.mic_device)
                 system_device = select_device(audio, wasapi, "system", args.system_device)
-                model = load_model(args.model or "base", args.offline)
+                model = None if args.record_only else load_model(args.model or "base", args.offline)
                 print(f"Mikrofon (links, Ich): {mic_device['name']}", flush=True)
                 print(f"Systemton (rechts, Andere): {system_device['name']}", flush=True)
                 record_conversation(audio, pyaudio, mic_device, system_device, model, language,
@@ -640,7 +663,11 @@ def main():
                 record(audio, pyaudio, device, model, language, args.chunk, output, audio_output)
             if audio_output:
                 print(f"Audio gespeichert: {audio_output}")
-            print(f"Transkript gespeichert: {output}")
+            if args.record_only:
+                print("Transkript erstellen: die FLAC-Datei auf Datei.bat ziehen "
+                      f"oder --file \"{audio_output}\"")
+            else:
+                print(f"Transkript gespeichert: {output}")
     except ImportError as exc:
         print(f"Python-Abhängigkeit konnte nicht geladen werden: {exc}\nSiehe Einrichtung in README.md.",
               file=sys.stderr)

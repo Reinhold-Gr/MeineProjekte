@@ -54,6 +54,12 @@ Im Systemtonmodus erfasst WASAPI-Loopback den Ton, den Windows auf dem gewählte
 - Kommt Whisper nicht hinterher, fehlen nur einzelne Blöcke im Transkript. Die Audiodatei bleibt vollständig und lässt sich danach mit `--file` komplett transkribieren, gern auch mit `--model small` oder `medium`.
 - Strg+C oder das Schließen des Fensters beendet die Aufnahme und schließt die Dateien sauber ab. Auch nach einem Absturz bleibt die Audiodatei bis auf die letzten Sekunden lesbar.
 
+**Nur aufnehmen, ohne Transkript:** `--record-only` nimmt Mikrofon und Systemton genauso als `aufnahme_<Zeit>.flac` auf, lädt aber kein Whisper-Modell. Die Aufnahme startet sofort und belastet den Rechner kaum. Das Transkript entsteht danach mit `--file` bzw. per Drag & Drop auf `Datei.bat`, genauer als live, weil dort `small` verwendet wird.
+
+```powershell
+.\.venv\Scripts\python.exe .\live_transcribe.py --record-only
+```
+
 Gesprächsteilnehmer vor der Aufnahme informieren. Je nach Land und Arbeitgeber ist ihre Zustimmung vorgeschrieben.
 
 ## Audiodateien transkribieren
@@ -96,7 +102,7 @@ Mit PyInstaller entsteht ein Ordner, der auf Windows-Rechnern ohne Python-Instal
 Copy-Item .\starter\*.bat .\dist\LiveWhisper\
 ```
 
-Den Ordner `dist\LiveWhisper` (rund 270 MB) komplett weitergeben. Per Doppelklick startet `Mikrofon.bat` die Aufnahme vom Standardmikrofon (mit `--save-audio`, also Transkript plus FLAC), `Systemton.bat` die Aufnahme des Systemtons. `Gespräch.bat` nimmt beides zusammen auf, als Audiodatei plus Transkript. Audiodateien per Drag & Drop auf `Datei.bat` ziehen. Weitere Optionen lassen sich anhängen, etwa `Systemton.bat --model small`. Die Transkripte landen im Unterordner `transcripts` neben der exe. Das Whisper-Modell ist nicht enthalten und wird beim ersten Start heruntergeladen.
+Den Ordner `dist\LiveWhisper` (rund 270 MB) komplett weitergeben. Per Doppelklick startet `Mikrofon.bat` die Aufnahme vom Standardmikrofon (mit `--save-audio`, also Transkript plus FLAC), `Systemton.bat` die Aufnahme des Systemtons. `Gespräch.bat` nimmt beides zusammen auf, als Audiodatei plus Transkript. `Aufnahme.bat` nimmt beides nur als Audiodatei auf, ohne Transkript. Audiodateien per Drag & Drop auf `Datei.bat` ziehen. Weitere Optionen lassen sich anhängen, etwa `Systemton.bat --model small`. Die Transkripte landen im Unterordner `transcripts` neben der exe. Das Whisper-Modell ist nicht enthalten und wird beim ersten Start heruntergeladen.
 
 ## Wenn kein Text erscheint
 
